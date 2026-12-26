@@ -2525,6 +2525,13 @@ async def health_check(request):
     return web.json_response({"status": "ok", "service": "Campus Match Bot"})
 
 
+def create_health_app():
+    app = web.Application()
+    app.router.add_get("/", health_check)
+    app.router.add_get("/health", health_check)
+    return app
+
+
 async def telegram_webhook(request):
     expected_secret = os.getenv("WEBHOOK_SECRET")
 
@@ -2563,9 +2570,7 @@ async def run_render_webhook():
 
     webhook_url = render_url.rstrip("/") + "/webhook"
 
-    app = web.Application()
-    app.router.add_get("/", health_check)
-    app.router.add_get("/health", health_check)
+    app = create_health_app()
     app.router.add_post("/webhook", telegram_webhook)
 
     runner = web.AppRunner(app)
@@ -2590,6 +2595,24 @@ async def run_render_webhook():
         await runner.cleanup()
 
 
+async def run_polling():
+    port = int(os.getenv("PORT", "10001"))
+    runner = web.AppRunner(create_health_app())
+    await runner.setup()
+
+    site = web.TCPSite(runner, "0.0.0.0", port)
+    try:
+        await site.start()
+        print(f"Health check server listening on port {port}.")
+
+        # Polling mode needs no public inbound Telegram connection; this server
+        # only exposes health checks for process monitoring.
+        await bot.delete_webhook(drop_pending_updates=False)
+        await dp.start_polling(bot)
+    finally:
+        await runner.cleanup()
+
+
 async def main():
     init_database()
 
@@ -2605,10 +2628,7 @@ async def main():
             await run_render_webhook()
         else:
             print("Starting in local polling mode...")
-            # Remove a webhook left by a previous Render deployment
-            # before starting local long polling.
-            await bot.delete_webhook(drop_pending_updates=False)
-            await dp.start_polling(bot)
+            await run_polling()
     finally:
         await bot.session.close()
 
